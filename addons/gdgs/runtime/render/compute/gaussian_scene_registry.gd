@@ -34,6 +34,8 @@ var _instance_relight_byte := PackedByteArray()
 # which runs on the rendering thread, only ever uploads bytes.
 var _light_rig_byte := PackedByteArray()
 var _light_count := 0
+var _proxy_shadow_live := false
+var _proxy_shadow_rd_rid: RID = RID()
 
 func register_splat_node(node: Node) -> Dictionary:
 	if node == null or _splat_nodes.has(node):
@@ -85,14 +87,29 @@ func get_light_rig_byte() -> PackedByteArray:
 func get_light_count() -> int:
 	return _light_count
 
+func get_proxy_shadow_rd_rid() -> RID:
+	return _proxy_shadow_rd_rid
+
+func get_splat_nodes() -> Array:
+	return _splat_nodes
+
 ## Main-thread tick from the render manager: parks the freshly packed light rig
 ## and re-reads every node's relight knobs. Returns true when the renderer needs
 ## to re-upload, which is only when something actually changed.
-func refresh_relight(light_rig_byte: PackedByteArray, light_count: int) -> bool:
+func refresh_relight(
+	light_rig_byte: PackedByteArray,
+	light_count: int,
+	proxy_shadow_live: bool = false,
+	proxy_shadow_rd_rid: RID = RID()
+) -> bool:
 	var changed := false
 	if light_count != _light_count or light_rig_byte != _light_rig_byte:
 		_light_rig_byte = light_rig_byte
 		_light_count = light_count
+		changed = true
+	if proxy_shadow_live != _proxy_shadow_live or proxy_shadow_rd_rid != _proxy_shadow_rd_rid:
+		_proxy_shadow_live = proxy_shadow_live
+		_proxy_shadow_rd_rid = proxy_shadow_rd_rid
 		changed = true
 	var relight := _build_instance_relight_byte()
 	if relight != _instance_relight_byte:
@@ -295,7 +312,8 @@ func _build_instance_relight_byte() -> PackedByteArray:
 			float(node.get("relight_light_gain")),
 			1.0 if bool(node.get("relight_dc_only")) else 0.0,
 			1.0 if enabled else 0.0,
-			ambient.r, ambient.g, ambient.b, 0.0,
+			ambient.r, ambient.g, ambient.b,
+			1.0 if enabled and bool(node.get("relight_receive_shadows")) and _proxy_shadow_live else 0.0,
 		]))
 	return packed.to_byte_array()
 

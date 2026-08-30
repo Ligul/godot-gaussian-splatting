@@ -46,10 +46,12 @@ Rendering is split into two interchangeable backends behind one seam; see
   pass; no compositor.
 
 - `runtime/lighting/`: Runtime relighting behaviour shared by both backends —
-  the scene light rig and the shadow-only proxy caster. Guarded-loaded, so
-  deleting it degrades every node to unlit. The `GaussianLightingResource` data
-  contract itself lives in `runtime/resources/` alongside `GaussianResource`,
-  because `GaussianSplatNode` exports it and this folder must stay deletable.
+  the scene light rig, the shadow-only proxy caster (shadows onto ordinary
+  geometry), and the private-world proxy shadow buffer (screen-space receive /
+  self-shadow for splats). Guarded-loaded, so deleting it degrades every node
+  to unlit. The `GaussianLightingResource` data contract itself lives in
+  `runtime/resources/` alongside `GaussianResource`, because
+  `GaussianSplatNode` exports it and this folder must stay deletable.
 
 Each backend folder is deletable as a unit: the selector loads backend scripts
 with guarded `load()` calls and falls back if one is missing or broken.

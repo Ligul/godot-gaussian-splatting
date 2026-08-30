@@ -8,6 +8,7 @@ Current plugin version: `3.3.0`
 
 ## News
 
+- 2026-09-08: Splats can **receive** cast shadows through a screen-space lighting-proxy buffer (`relight_receive_shadows`), with optional per-node self-shadowing (`relight_self_shadows`). See [docs/relighting.md](docs/relighting.md).
 - 2026-07-30: Version `3.3.0` adds **relighting**: bake a lighting proxy from the Gaussian data and the scene's lights will shade the splats, darkening everything to a floor so only lit regions brighten. The proxy also makes the splat scene cast real shadows onto ordinary geometry. Read the [limitations](docs/relighting.md#limitations) first — splats store radiance, not material, so baked-in light cannot be removed. See [docs/relighting.md](docs/relighting.md).
 - 2026-07-24: Version `3.2.0-beta` introduces dual rendering backends: alongside the original **Compute** path, the new **Raster** ("sticker") backend renders splats through Godot's standard pipeline — bringing `Mobile` and `Compatibility` renderer support, hardware depth-tested occlusion with zero tuning parameters, and materially lower VRAM. This is a **beta release**: the Raster backend is new and feedback is very welcome. See [Rendering Backends](#rendering-backends) and [docs/rendering-backends.md](docs/rendering-backends.md).
 - 2026-07-16: Version `3.1.0` adds editor-side collision generation: select a `GaussianSplatNode` and generate a `StaticBody3D` collision body directly from the Gaussian data. The pipeline is a GDScript port of the collision approach in [PlayCanvas splat-transform](https://github.com/playcanvas/splat-transform).
@@ -142,11 +143,11 @@ The collision module is optional and fault-isolated: if `addons/gdgs/collision` 
 
 A splat stores radiance, not material: no normal, no albedo, no occlusion. The bake derives that missing geometry from a *lighting proxy* — the same voxel field the collision module contours — and gives every splat a surface normal, an ambient-occlusion term and a confidence value. At runtime the colour is scaled by `unlit_level + gain × irradiance`, so enabling relighting darkens everything and lets only lit regions climb back up. Directional, omni and spot lights all work, they may move at runtime, and both rendering backends implement the same maths.
 
-`Relight Cast Shadows` is independent and on by default: it mounts the baked proxy as a shadow-only mesh, so the Gaussian scene casts real shadows onto ordinary Godot geometry.
+`Relight Cast Shadows` is independent and on by default: it mounts the baked proxy as a shadow-only mesh, so the Gaussian scene casts real shadows onto ordinary Godot geometry. `Relight Receive Shadows` (also default on) draws that hull into a half-res side buffer with Godot lights so splats can be shadowed by walls, props, and - with `Relight Self Shadows` - by other parts of the same asset.
 
 Try it interactively: the bundled demo (`samples/demo.tscn`, this project's main scene) orbits a light over the sample asset with live toggles for every option.
 
-**Read [docs/relighting.md](docs/relighting.md) before using this.** Relighting a capture cannot remove the light that was baked into it, splats do not receive cast shadows, and lighting detail is limited to the proxy's voxel resolution.
+**Read [docs/relighting.md](docs/relighting.md) before using this.** Relighting a capture cannot remove the light that was baked into it, and lighting detail is limited to the proxy's voxel resolution.
 
 ## 0x03 Version History
 
@@ -179,7 +180,7 @@ Highlights of `3.2.0-beta`:
 - Preview in the editor and manipulate the node with a gizmo.
 - Built-in debug views for alpha, color, GS depth, scene depth, and depth rejection.
 - Generate static collision (`StaticBody3D` + `ConcavePolygonShape3D`) from Gaussian data in the editor, with faces/smooth meshing, CPU/private-GPU voxelization, interior/outdoor scene modes, capsule carve, and mesh export.
-- Relight splats from the scene's lights using normals and ambient occlusion baked from a lighting proxy, and cast shadows from the splat scene onto ordinary geometry.
+- Relight splats from the scene's lights using normals and ambient occlusion baked from a lighting proxy; cast shadows from the splat scene onto ordinary geometry; receive cast shadows (and optional self-shadow) through a screen-space proxy buffer.
 
 ## 0x05 Scene Setup Notes
 
@@ -267,7 +268,7 @@ Only `addons/` ships to users; everything else is development and documentation 
 - The **Compute** backend targets desktop `Forward Plus` only and depends on Godot's compositor and compute pipeline, so it does not run on the `Mobile` or `Compatibility` renderers. Use the **Raster** backend there (see [Rendering Backends](#rendering-backends)).
 - The **Raster** backend uses a global (not per-tile-exact) back-to-front order that can lag the camera a frame or two, so fast rotations may show mild popping.
 - On 4K displays, rendering errors or visual glitches may occur when GPU memory pressure becomes too high. Reducing the Godot viewport resolution may help. Reported in [issue #3](https://github.com/ReconWorldLab/godot-gaussian-splatting/issues/3).
-- Relighting modulates baked radiance, so it cannot remove light that was captured into the asset, and splats **cast** shadows through the proxy but do not **receive** them. Full list in [docs/relighting.md](docs/relighting.md#limitations).
+- Relighting modulates baked radiance, so it cannot remove light that was captured into the asset. Splats cast and receive shadows through the lighting proxy (not as a splat cloud); receive/self-shadow detail is limited to the proxy mesh. Full list in [docs/relighting.md](docs/relighting.md#limitations).
 - The render manager currently lives as a shared root-level runtime manager, so very complex editor multi-scene or multi-viewport workflows may still need additional validation.
 - Standard `.ply` support expects binary little-endian Gaussian Splat data, not arbitrary point cloud layouts.
 - `.sog` support currently targets version `2` archives only.

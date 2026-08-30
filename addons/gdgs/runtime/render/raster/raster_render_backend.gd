@@ -31,6 +31,7 @@ const RESORT_DOT_THRESHOLD := 0.99985
 # Guarded load, not preload: runtime/lighting/ is deletable and losing it must
 # only cost relighting, leaving splats rendering unlit.
 const LIGHT_RIG_PATH := "res://addons/gdgs/runtime/lighting/gaussian_light_rig.gd"
+const PROXY_BUFFER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shadow_buffer.gd"
 
 class Entry:
 	extends RefCounted
@@ -118,15 +119,64 @@ func drive_sorts() -> void:
 	var rig_changed := false
 	if rig != null:
 		rig_changed = rig.update(_any_attached_node())
+	var any_receive := false
 	for entry in _entries.values():
 		_drive_entry(entry)
-		_drive_lighting(entry, rig, rig_changed)
+		if _entry_wants_receive(entry):
+			any_receive = true
+	var buffer_live := _drive_proxy_buffer(any_receive)
+	for entry in _entries.values():
+		_drive_lighting(entry, rig, rig_changed, buffer_live)
+
+
+func _entry_wants_receive(entry: Entry) -> bool:
+	if entry.mmi == null or not is_instance_valid(entry.mmi):
+		return false
+	var node := entry.mmi.get_parent()
+	if node == null or not is_instance_valid(node):
+		return false
+	return (
+		bool(node.get("relight_enabled"))
+		and bool(node.get("relight_receive_shadows"))
+		and node.get("lighting") is Resource
+	)
+
+
+func _drive_proxy_buffer(any_receive: bool) -> bool:
+	if not ResourceLoader.exists(PROXY_BUFFER_PATH, "Script"):
+		return false
+	var script: Variant = load(PROXY_BUFFER_PATH)
+	if script == null or not (script is GDScript):
+		return false
+	var context := _any_attached_node()
+	if context == null:
+		return false
+	var buffer: Variant = (script as GDScript).call(&"ensure", context)
+	if not (buffer is Node):
+		return false
+	var node := buffer as Node
+	if node.has_method("set_active"):
+		node.call(&"set_active", any_receive)
+	if not any_receive or not bool(node.call(&"is_live")):
+		return false
+	var texture: Variant = node.call(&"get_color_texture")
+	if not (texture is Texture):
+		return false
+	var is_linear := str(ProjectSettings.get_setting(
+		"rendering/renderer/rendering_method", "forward_plus"
+	)) != "gl_compatibility"
+	for entry in _entries.values():
+		if entry.material == null:
+			continue
+		entry.material.set_shader_parameter("proxy_shadow_tex", texture)
+		entry.material.set_shader_parameter("proxy_shadow_is_linear", is_linear)
+	return true
 
 ## Relighting state is pulled from the node every frame rather than pushed
 ## through a new backend-interface event: the knobs are a handful of Variant
 ## reads, and polling picks up inspector edits, script writes and animation
 ## alike without widening the interface Compute also has to implement.
-func _drive_lighting(entry: Entry, rig: RefCounted, rig_changed: bool) -> void:
+func _drive_lighting(entry: Entry, rig: RefCounted, rig_changed: bool, buffer_live: bool) -> void:
 	if entry.material == null or entry.mmi == null or not is_instance_valid(entry.mmi):
 		return
 	var node := entry.mmi.get_parent()
@@ -139,12 +189,14 @@ func _drive_lighting(entry: Entry, rig: RefCounted, rig_changed: bool) -> void:
 		_rebuild_lighting_texture(entry, resource)
 
 	var enabled := bool(node.get("relight_enabled")) and entry.lighting_texture != null
+	var receive := enabled and bool(node.get("relight_receive_shadows")) and buffer_live
 	var knobs: Array = [
 		enabled,
 		float(node.get("relight_unlit_level")),
 		float(node.get("relight_light_gain")),
 		node.get("relight_ambient"),
 		bool(node.get("relight_dc_only")),
+		receive,
 	]
 	if knobs != entry.applied_knobs:
 		entry.applied_knobs = knobs
@@ -153,6 +205,7 @@ func _drive_lighting(entry: Entry, rig: RefCounted, rig_changed: bool) -> void:
 		entry.material.set_shader_parameter("relight_light_gain", knobs[2])
 		entry.material.set_shader_parameter("relight_ambient", knobs[3])
 		entry.material.set_shader_parameter("relight_dc_only", knobs[4])
+		entry.material.set_shader_parameter("relight_receive_shadows", knobs[5])
 
 	if rig != null and enabled and (rig_changed or entry.applied_rig_version != rig.version):
 		entry.applied_rig_version = rig.version

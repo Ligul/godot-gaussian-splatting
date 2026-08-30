@@ -9,6 +9,7 @@ const SELECTOR_SCRIPT := preload("res://addons/gdgs/runtime/render/backend/gauss
 # runtime/resources/ (the data-contract layer) precisely so the export below
 # keeps parsing when runtime/lighting/ is gone.
 const PROXY_SHADOW_CASTER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shadow_caster.gd"
+const PROXY_SHADOW_BUFFER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shadow_buffer.gd"
 
 @export var gaussian: GaussianResource:
 	set(value):
@@ -33,9 +34,32 @@ const PROXY_SHADOW_CASTER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shad
 	get:
 		return _relight_cast_shadows
 
+## Sample Godot-lit proxy from a side buffer so splats receive cast shadows.
+## Cheap: one extra draw of the hull, one texture tap per splat. Needs
+## `relight_enabled` and a `lighting` resource.
+@export var relight_receive_shadows: bool = true:
+	set(value):
+		_set_relight_receive_shadows(value)
+	get:
+		return _relight_receive_shadows
+
+## When receiving, let this node's proxy hull cast in the side buffer so parts
+## of the asset can shadow each other. Per-node; ignored
+## while `relight_receive_shadows` is off.
+@export var relight_self_shadows: bool = true:
+	set(value):
+		_relight_self_shadows = value
+	get:
+		return _relight_self_shadows
+
 ## Light the splats from the scene's Light3D nodes using the baked proxy
 ## normals. Needs a `lighting` resource; ignored without one.
-@export var relight_enabled: bool = false
+@export var relight_enabled: bool = false:
+	set(value):
+		_relight_enabled = value
+		_sync_lighting_proxy()
+	get:
+		return _relight_enabled
 ## Colour floor where no light reaches. This is the "darken everything, let
 ## only lit regions climb back" control: 1.0 leaves the splats at their
 ## original brightness and only adds light on top.
@@ -52,6 +76,9 @@ const PROXY_SHADOW_CASTER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shad
 var _gaussian: GaussianResource
 var _lighting: GaussianLightingResource
 var _relight_cast_shadows := true
+var _relight_receive_shadows := true
+var _relight_self_shadows := true
+var _relight_enabled := false
 var _local_aabb: AABB = AABB()
 var _aabb_valid := false
 
@@ -107,10 +134,18 @@ func _set_relight_cast_shadows(value: bool) -> void:
 	_relight_cast_shadows = value
 	_sync_lighting_proxy()
 
+func _set_relight_receive_shadows(value: bool) -> void:
+	if _relight_receive_shadows == value:
+		return
+	_relight_receive_shadows = value
+	_sync_lighting_proxy()
+
 # Mounting the proxy is the one piece of relighting that is free: a
 # SHADOWS_ONLY MeshInstance3D is invisible to the camera but still writes into
 # every light's shadow map, so the splat scene shadows ordinary geometry under
-# both backends. Lighting the splats themselves is the light rig's job.
+# both backends. Lighting the splats themselves is the light rig's job; receiving
+# shadows samples a hull drawn in a private-world side buffer, so this caster
+# never sits in the same shadow maps as the receiver.
 func _sync_lighting_proxy() -> void:
 	if not is_inside_tree():
 		return
@@ -118,6 +153,10 @@ func _sync_lighting_proxy() -> void:
 	if caster_script == null:
 		return
 	caster_script.sync(self, _lighting, _relight_cast_shadows)
+	if caster_script.has_method("clear_receiver"):
+		caster_script.clear_receiver(self)
+	var receive := _relight_receive_shadows and _relight_enabled and _lighting != null
+	_sync_proxy_shadow_buffer(receive)
 
 func _load_proxy_shadow_caster() -> GDScript:
 	if not ResourceLoader.exists(PROXY_SHADOW_CASTER_PATH, "Script"):
@@ -126,6 +165,16 @@ func _load_proxy_shadow_caster() -> GDScript:
 	if script == null or not (script is GDScript):
 		return null
 	return script as GDScript
+
+func _sync_proxy_shadow_buffer(receive: bool) -> void:
+	if not ResourceLoader.exists(PROXY_SHADOW_BUFFER_PATH, "Script"):
+		return
+	var script: Variant = load(PROXY_SHADOW_BUFFER_PATH)
+	if script == null or not (script is GDScript):
+		return
+	var buffer: Variant = (script as GDScript).call(&"ensure", self)
+	if buffer is Node and (buffer as Node).has_method("set_active") and receive:
+		(buffer as Node).set_active(true)
 
 func _connect_gaussian() -> void:
 	if _gaussian == null:

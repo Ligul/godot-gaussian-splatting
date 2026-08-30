@@ -98,6 +98,21 @@ func create_descriptor_set(descriptors: Array, shader: RID, descriptor_set_index
 		uniforms.push_back(uniform)
 	return deletion_queue.push(device.uniform_set_create(uniforms, shader, descriptor_set_index))
 
+func create_sampler(state: RDSamplerState = null) -> RID:
+	var sampler_state := state if state != null else RDSamplerState.new()
+	if state == null:
+		sampler_state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+		sampler_state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	return deletion_queue.push(device.sampler_create(sampler_state))
+
+func create_sampler_texture_set(sampler: RID, texture: RID, shader: RID, set_index: int = 1) -> RID:
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = 0
+	uniform.add_id(sampler)
+	uniform.add_id(texture)
+	return deletion_queue.push(device.uniform_set_create([uniform], shader, set_index))
+
 func create_pipeline(block_dimensions: Array, descriptor_sets: Array, shader: RID) -> Callable:
 	var pipeline := deletion_queue.push(device.compute_pipeline_create(shader))
 	return func(

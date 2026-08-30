@@ -8,6 +8,7 @@ const RendererScript := preload("res://addons/gdgs/runtime/render/compute/gaussi
 # Guarded load, not preload: runtime/lighting/ is deletable and losing it must
 # only cost relighting, leaving splats rendering unlit.
 const LIGHT_RIG_PATH := "res://addons/gdgs/runtime/lighting/gaussian_light_rig.gd"
+const PROXY_BUFFER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shadow_buffer.gd"
 
 static var _instance
 
@@ -34,8 +35,41 @@ func _process(_delta: float) -> void:
 	if rig == null:
 		return
 	rig.update(self)
-	if _scene_registry.refresh_relight(rig.to_packed_floats().to_byte_array(), rig.light_count):
+	var proxy := _resolve_proxy_shadow()
+	if _scene_registry.refresh_relight(
+		rig.to_packed_floats().to_byte_array(),
+		rig.light_count,
+		bool(proxy.get("live", false)),
+		proxy.get("rd_rid", RID())
+	):
 		_gpu_state_cache.mark_all_render_states_needs_relight_upload(true)
+
+func _resolve_proxy_shadow() -> Dictionary:
+	if not ResourceLoader.exists(PROXY_BUFFER_PATH, "Script"):
+		return {"live": false, "rd_rid": RID()}
+	var script: Variant = load(PROXY_BUFFER_PATH)
+	if script == null or not (script is GDScript):
+		return {"live": false, "rd_rid": RID()}
+	var any_receive := false
+	for node in _scene_registry.get_splat_nodes():
+		if not is_instance_valid(node):
+			continue
+		if (
+			bool(node.get("relight_enabled"))
+			and bool(node.get("relight_receive_shadows"))
+			and node.get("lighting") is Resource
+		):
+			any_receive = true
+			break
+	var buffer: Variant = (script as GDScript).call(&"ensure", self)
+	if not (buffer is Node):
+		return {"live": false, "rd_rid": RID()}
+	var node := buffer as Node
+	if node.has_method("set_active"):
+		node.call(&"set_active", any_receive)
+	if not any_receive or not bool(node.call(&"is_live")):
+		return {"live": false, "rd_rid": RID()}
+	return {"live": true, "rd_rid": node.call(&"get_rd_texture_rid")}
 
 func _resolve_light_rig() -> RefCounted:
 	if _light_rig_checked:
