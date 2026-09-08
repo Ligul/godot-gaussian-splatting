@@ -8,6 +8,8 @@
 
 ## 新闻
 
+- 2026-09-08：splat 可通过屏幕空间光照代理缓冲**接收**投影阴影（`relight_receive_shadows`），并支持按节点开关自阴影（`relight_self_shadows`）。详见 [relighting.md](relighting.md)（英文）。
+- 2026-07-30：`3.3.0` 版本新增**重新打光**：从 Gaussian 数据烘焙光照代理后，场景中的灯光会照亮 splat（整体压到亮度地板，只有被照到的区域提亮）。代理还能让 splat 场景把真实阴影投到普通几何体上。使用前请先读[限制说明](relighting.md#limitations)（英文）——splat 存的是辐射亮度而非材质，拍摄时烘进数据的光无法去掉。详见 [relighting.md](relighting.md)。
 - 2026-07-24：`3.2.0-beta` 版本引入双渲染后端：在原有 **Compute** 路径之外，新增 **Raster**（"贴纸"）后端，让 splat 走 Godot 标准渲染管线——从而支持 `Mobile` 和 `Compatibility` 渲染器、零调参的硬件深度遮挡，以及显著更低的显存占用。这是一个**测试版本（beta）**：Raster 后端是新实现，非常欢迎反馈。详见[渲染后端](#渲染后端)与 [docs/rendering-backends.md](rendering-backends.md)。
 - 2026-07-16：`3.1.0` 版本新增编辑器内碰撞生成：选中 `GaussianSplatNode` 即可直接从 Gaussian 数据生成 `StaticBody3D` 碰撞体。该管线移植自 [PlayCanvas splat-transform](https://github.com/playcanvas/splat-transform) 的碰撞方案。
 - 2026-04-20：GameFromScratch 发布了对本插件的文章介绍：[Gaussian Splats in Godot](https://gamefromscratch.com/gaussian-splats-in-godot/)
@@ -124,11 +126,11 @@
 
 splat 存的是辐射亮度而非材质：没有法线、没有反照率、没有遮蔽。烘焙过程从*光照代理*——碰撞模块用的同一套体素场——推导出这些缺失的几何信息，给每个 splat 一个表面法线、一个环境遮蔽值和一个置信度。运行时颜色按 `unlit_level + gain × 辐照度` 缩放，所以开启后整体变暗、只有被照到的地方提亮。方向光、点光、聚光都支持，运行时可自由移动，两个渲染后端使用完全相同的数学。
 
-`Relight Cast Shadows` 是独立开关且默认开启：它把烘焙出的代理挂成仅投影网格，让 Gaussian 场景把真实阴影投到普通 Godot 几何体上。
+`Relight Cast Shadows` 是独立开关且默认开启：它把烘焙出的代理挂成仅投影网格，让 Gaussian 场景把真实阴影投到普通 Godot 几何体上。`Relight Receive Shadows`（同样默认开启）把该 hull 画进半分辨率侧缓冲，让墙体、道具以及（开启 `Relight Self Shadows` 时）同一资产的其他部分能在 splat 上投下阴影。
 
 交互试用：内置演示（`samples/demo.tscn`，本工程的主场景）会让一盏灯绕着示例资源转，所有选项都能实时切换。
 
-**使用前请先读 [relighting.md](relighting.md)（英文）。** 重新打光无法去除拍摄时就烘进数据里的光照，splat 不接收投影阴影，且光照细节受限于代理的体素分辨率。
+**使用前请先读 [relighting.md](relighting.md)（英文）。** 重新打光无法去除拍摄时就烘进数据里的光照，且光照细节受限于代理的体素分辨率。
 
 ## 0x03 版本记录
 
@@ -161,7 +163,7 @@ splat 存的是辐射亮度而非材质：没有法线、没有反照率、没�
 - 支持编辑器内预览和 gizmo 操作。
 - 内置 alpha、颜色、GS 深度、场景深度和深度剔除遮罩等调试视图。
 - 在编辑器中从 Gaussian 数据生成静态碰撞（`StaticBody3D` + `ConcavePolygonShape3D`），支持 faces/smooth 网格、CPU/私有 GPU 体素化、室内/室外场景模式、胶囊 carve 与网格导出。
-- 用烘焙自光照代理的法线与环境遮蔽，让场景灯光重新照亮 splat；并让 splat 场景把阴影投射到普通几何体上。
+- 用烘焙自光照代理的法线与环境遮蔽，让场景灯光重新照亮 splat；让 splat 场景把阴影投射到普通几何体上；并通过屏幕空间代理缓冲接收投影阴影（可选自阴影）。
 
 ## 0x05 场景说明
 
@@ -249,7 +251,7 @@ compositor effect 脚本位于 `res://addons/gdgs/runtime/compositor/gaussian_co
 - **Compute** 后端仅面向桌面 `Forward Plus`，依赖 Godot 的 compositor 与 compute 管线，因此无法在 `Mobile` / `Compatibility` 渲染器上运行；这些环境请使用 **Raster** 后端（见[渲染后端](#渲染后端)）。
 - **Raster** 后端采用全局（非每 tile 精确）的从后到前排序，可能比相机滞后一两帧，快速旋转时会有轻微弹跳。
 - 在 4K 显示器下，如果显存压力过高，可能会出现渲染错误或画面异常；将 Godot 视口分辨率调低后通常会有所缓解。该限制来源于 [issue #3](https://github.com/ReconWorldLab/godot-gaussian-splatting/issues/3)。
-- 重新打光是对烘焙辐射亮度的调制，因此无法去除拍摄时就进入数据的光照；splat 通过代理**投射**阴影，但不**接收**阴影。完整清单见 [relighting.md](relighting.md#limitations)（英文）。
+- 重新打光是对烘焙辐射亮度的调制，因此无法去除拍摄时就进入数据的光照。splat 通过光照代理投射并接收阴影（不是按 splat 云本身）；接收/自阴影细节受限于代理网格。完整清单见 [relighting.md](relighting.md#limitations)（英文）。
 - 当前渲染管理器仍以共享的 root 级运行时管理器存在，复杂的编辑器多场景或多视口工作流仍需要进一步验证。
 - 标准 `.ply` 仅支持 Gaussian Splat 所需的二进制小端布局，不支持任意点云属性结构。
 - `.sog` 当前仅支持 `v2` 格式。

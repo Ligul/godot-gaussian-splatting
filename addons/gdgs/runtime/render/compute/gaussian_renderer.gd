@@ -49,7 +49,7 @@ func render_for_compositor(
 	if state.camera_push_constants.is_empty():
 		return {}
 
-	_rasterize_state(state, point_count, scene_registry.get_light_count())
+	_rasterize_state(state, point_count, scene_registry.get_light_count(), scene_registry.get_proxy_shadow_rd_rid())
 	if state.descriptors.has("render_texture") and state.descriptors.has("depth_texture"):
 		return {
 			"color_alpha_texture": state.descriptors["render_texture"].rid,
@@ -57,7 +57,7 @@ func render_for_compositor(
 		}
 	return {}
 
-func _rasterize_state(state, point_count: int, light_count: int) -> void:
+func _rasterize_state(state, point_count: int, light_count: int, proxy_shadow_rid: RID = RID()) -> void:
 	if state.context == null:
 		return
 
@@ -77,8 +77,11 @@ func _rasterize_state(state, point_count: int, light_count: int) -> void:
 	state.context.device.buffer_clear(state.descriptors["histogram"].rid, 0, 4 + 4 * RADIX * 4)
 	state.context.device.buffer_clear(state.descriptors["tile_bounds"].rid, 0, state.tile_dims.x * state.tile_dims.y * 2 * 4)
 
+	var projection_sets := _projection_descriptor_sets(state, proxy_shadow_rid)
 	var compute_list: int = state.context.compute_list_begin()
-	state.pipelines["gsplat_projection"].call(state.context, compute_list, state.camera_push_constants)
+	state.pipelines["gsplat_projection"].call(
+		state.context, compute_list, state.camera_push_constants, projection_sets
+	)
 	state.context.compute_list_end()
 
 	compute_list = state.context.compute_list_begin()
@@ -105,6 +108,24 @@ func _rasterize_state(state, point_count: int, light_count: int) -> void:
 		RenderingDeviceContext.create_push_constant([0.0, -1, state.depth_capture_alpha, 0.0])
 	)
 	state.context.compute_list_end()
+
+func _projection_descriptor_sets(state, proxy_shadow_rid: RID) -> Array:
+	if (
+		not proxy_shadow_rid.is_valid()
+		or not state.projection_uniform_set.is_valid()
+		or not state.proxy_shadow_sampler.is_valid()
+		or not ClassDB.class_exists("UniformSetCacheRD")
+	):
+		return []
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = 0
+	uniform.add_id(state.proxy_shadow_sampler)
+	uniform.add_id(proxy_shadow_rid)
+	var cached: RID = UniformSetCacheRD.get_cache(state.shaders["projection"], 1, [uniform])
+	if not cached.is_valid():
+		return []
+	return [state.projection_uniform_set, cached]
 
 func _update_camera_from_transform(state, camera_transform: Transform3D, camera_projection: Projection) -> void:
 	var view := Projection(camera_transform.affine_inverse())

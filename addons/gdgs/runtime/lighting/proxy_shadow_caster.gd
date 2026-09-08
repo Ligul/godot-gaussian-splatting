@@ -1,33 +1,55 @@
 @tool
 extends RefCounted
 
-## Mounts a baked lighting proxy as a shadow-only MeshInstance3D.
+## Mounts the baked lighting proxy as `_GdgsLightingProxy`: a SHADOWS_ONLY
+## MeshInstance3D on the default layers. Invisible to every camera, it still
+## writes the hull into every light's shadow map so ordinary geometry receives
+## the splat scene's shadow.
 ##
-## This is the one half of "let Godot do the lighting" that is genuinely free:
-## a MeshInstance3D with `cast_shadow = SHADOWS_ONLY` is invisible to the
-## camera but still writes into every light's shadow map, so a Gaussian scene
-## casts real shadows onto ordinary Godot geometry. It works identically under
-## both rendering backends because it is an ordinary scene mesh and has nothing
-## to do with how splats are drawn.
-##
-## What it does NOT do is light the splats: Godot computes the proxy's own
-## shading into the frame buffer and there is no API to read that back. Splats
-## receiving light is the light rig's job (Phase R2+).
-##
-## Backend-agnostic and deletable: `gaussian_splat_node.gd` guarded-`load()`s
-## this file, so removing `runtime/lighting/` only drops the shadow caster.
+## The receive hull is not mounted here. It lives in the proxy-shadow
+## SubViewport's private world, so this SHADOWS_ONLY copy cannot coplanar-
+## shadow it.
 
-const CASTER_NAME := "_GdgsLightingProxy"
-## The proxy hull tracks the splat cloud, whose own AABB is already used for
-## culling; a generous margin keeps it from being culled while its shadow is
-## still on screen.
+const MATH := preload("res://addons/gdgs/runtime/lighting/proxy_shadow_math.gd")
+
+const CASTER_NAME := MATH.CASTER_NAME
+const RECEIVER_NAME := MATH.RECEIVER_NAME
 const EXTRA_CULL_MARGIN := 16384.0
 
 
-## Creates, refreshes or removes the caster so it matches (lighting, enabled).
-## Safe to call repeatedly; rebuilds the ArrayMesh only when the source
-## resource actually changed. `node` must be inside the tree.
 static func sync(node: Node3D, lighting: Object, enabled: bool) -> void:
+	_sync_named(
+		node, lighting, enabled, CASTER_NAME,
+		GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY,
+		1,
+		null
+	)
+
+
+## Frees a leftover receive hull from older builds. Receiving now happens
+## inside `proxy_shadow_buffer.gd`'s private world, not on the splat node.
+static func clear_receiver(node: Node3D) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	_free_named(node, RECEIVER_NAME)
+
+
+static func clear(node: Node3D) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	_free_named(node, CASTER_NAME)
+	_free_named(node, RECEIVER_NAME)
+
+
+static func _sync_named(
+	node: Node3D,
+	lighting: Object,
+	enabled: bool,
+	child_name: String,
+	shadow_mode: GeometryInstance3D.ShadowCastingSetting,
+	layers: int,
+	material: Material
+) -> void:
 	if node == null or not is_instance_valid(node) or not node.is_inside_tree():
 		return
 	var mesh: ArrayMesh = null
@@ -35,30 +57,24 @@ static func sync(node: Node3D, lighting: Object, enabled: bool) -> void:
 		if lighting.has_method("build_proxy_mesh") and bool(lighting.call("has_proxy_mesh")):
 			mesh = lighting.call("build_proxy_mesh")
 	if mesh == null:
-		clear(node)
+		_free_named(node, child_name)
 		return
 
-	var caster := _find(node)
-	if caster == null:
-		caster = MeshInstance3D.new()
-		caster.name = CASTER_NAME
-		# Internal child: never persisted to the user's scene, hidden from the
-		# scene tree dock, and inherits the node's transform and visibility.
-		node.add_child(caster, false, Node.INTERNAL_MODE_BACK)
-	caster.transform = Transform3D.IDENTITY
-	caster.mesh = mesh
-	caster.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-	caster.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	caster.extra_cull_margin = EXTRA_CULL_MARGIN
+	var instance := node.get_node_or_null(NodePath(child_name)) as MeshInstance3D
+	if instance == null:
+		instance = MeshInstance3D.new()
+		instance.name = child_name
+		node.add_child(instance, false, Node.INTERNAL_MODE_BACK)
+	instance.transform = Transform3D.IDENTITY
+	instance.mesh = mesh
+	instance.cast_shadow = shadow_mode
+	instance.layers = layers
+	instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	instance.extra_cull_margin = EXTRA_CULL_MARGIN
+	instance.material_override = material
 
 
-static func clear(node: Node3D) -> void:
-	if node == null or not is_instance_valid(node):
-		return
-	var caster := _find(node)
-	if caster != null:
-		caster.queue_free()
-
-
-static func _find(node: Node3D) -> MeshInstance3D:
-	return node.get_node_or_null(NodePath(CASTER_NAME)) as MeshInstance3D
+static func _free_named(node: Node3D, child_name: String) -> void:
+	var instance := node.get_node_or_null(NodePath(child_name)) as MeshInstance3D
+	if instance != null:
+		instance.queue_free()

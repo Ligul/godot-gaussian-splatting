@@ -116,6 +116,8 @@ layout (std430, set = 0, binding = 11) restrict readonly buffer InstanceRelightB
 	vec4 instance_relight[];
 };
 
+layout(set = 1, binding = 0) uniform sampler2D proxy_shadow_tex;
+
 layout(push_constant) restrict readonly uniform PushConstants {
 	mat4 view_matrix;
 	mat4 projection_matrix;
@@ -189,6 +191,17 @@ float omni_attenuation(in float dist, in float inv_range, in float decay) {
 	return nd * pow(max(dist, 0.0001), -decay);
 }
 
+vec3 linear_to_srgb(in vec3 color) {
+	vec3 clamped = max(color, vec3(0.0));
+	vec3 lower = clamped * 12.92;
+	vec3 higher = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+	bvec3 cutoff = lessThanEqual(clamped, vec3(0.0031308));
+	return vec3(
+		cutoff.x ? lower.x : higher.x,
+		cutoff.y ? lower.y : higher.y,
+		cutoff.z ? lower.z : higher.z);
+}
+
 /** Per-splat lighting multiplier. Parity with relight_factor() in the raster
     shader; `confidence` gates only the directional response so floaters and
     interior splats fade to flat ambient instead of picking up a bogus
@@ -199,7 +212,8 @@ vec3 relight_factor(
 	in mat3 object_linear,
 	in float unlit_level,
 	in float gain,
-	in vec3 ambient
+	in vec3 ambient,
+	in float receive_shadows
 ) {
 	vec4 record = unpack_lighting(splat_lighting[splat_index]);
 	vec3 world_normal = object_linear * oct_decode(record.rg * 2.0 - 1.0);
@@ -209,27 +223,49 @@ vec3 relight_factor(
 	float confidence = record.a;
 
 	vec3 direct = vec3(0.0);
-	for (int i = 0; i < light_count; i++) {
-		vec4 tint = light_rig[i * 4 + 1];
-		vec4 setup = light_rig[i * 4 + 2];
-		int type = int(tint.a + 0.5);
-		vec3 to_light = light_rig[i * 4 + 0].xyz;
-		float attenuation = 1.0;
-		if (type != 0) {
-			vec3 relative = light_rig[i * 4 + 0].xyz - world_position;
-			float dist = length(relative);
-			if (dist < 1e-6) {
-				continue;
+	bool used_proxy = false;
+	if (receive_shadows > 0.5) {
+		vec4 clip = projection_matrix * view_matrix * vec4(world_position, 1.0);
+		if (clip.w > 0.0001) {
+			// Match proxy_shadow_math.project_world: only flip when the
+			// projection has not already encoded a render-target Y flip.
+			vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+			if (projection_matrix[1][1] > 0.0) {
+				uv.y = 1.0 - uv.y;
 			}
-			to_light = relative / dist;
-			attenuation = omni_attenuation(dist, setup.r, setup.g);
-			if (type == 2) {
-				float cone_cosine = max(dot(-to_light, light_rig[i * 4 + 3].xyz), setup.b);
-				float rim = (1.0 - cone_cosine) / max(1e-4, 1.0 - setup.b);
-				attenuation *= 1.0 - pow(clamp(rim, 0.0, 1.0), setup.a);
+			if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
+				vec4 sampled = textureLod(proxy_shadow_tex, uv, 0.0);
+				// 0.1 matches proxy_shadow_math.COVERAGE_MIN
+				if (sampled.a > 0.1) {
+					direct = linear_to_srgb(sampled.rgb);
+					used_proxy = true;
+				}
 			}
 		}
-		direct += tint.rgb * attenuation * max(dot(world_normal, to_light), 0.0);
+	}
+	if (!used_proxy) {
+		for (int i = 0; i < light_count; i++) {
+			vec4 tint = light_rig[i * 4 + 1];
+			vec4 setup = light_rig[i * 4 + 2];
+			int type = int(tint.a + 0.5);
+			vec3 to_light = light_rig[i * 4 + 0].xyz;
+			float attenuation = 1.0;
+			if (type != 0) {
+				vec3 relative = light_rig[i * 4 + 0].xyz - world_position;
+				float dist = length(relative);
+				if (dist < 1e-6) {
+					continue;
+				}
+				to_light = relative / dist;
+				attenuation = omni_attenuation(dist, setup.r, setup.g);
+				if (type == 2) {
+					float cone_cosine = max(dot(-to_light, light_rig[i * 4 + 3].xyz), setup.b);
+					float rim = (1.0 - cone_cosine) / max(1e-4, 1.0 - setup.b);
+					attenuation *= 1.0 - pow(clamp(rim, 0.0, 1.0), setup.a);
+				}
+			}
+			direct += tint.rgb * attenuation * max(dot(world_normal, to_light), 0.0);
+		}
 	}
 
 	vec3 irradiance = ambient * ao + direct * confidence;
@@ -341,7 +377,8 @@ void main() {
 		}
 		base_color *= relight_factor(
 			unique_splat_index, world_pos.xyz, object_linear,
-			relight.x, relight.y, instance_relight[instance_id * 2u + 1u].rgb
+			relight.x, relight.y, instance_relight[instance_id * 2u + 1u].rgb,
+			instance_relight[instance_id * 2u + 1u].a
 		);
 	}
 

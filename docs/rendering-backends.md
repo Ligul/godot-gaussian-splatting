@@ -126,8 +126,10 @@ Letting Godot light the Raster splats natively (dropping `unshaded`, writing
 rather than assumed. It works, including cast shadows, but `light()` is
 fragment-stage and a splat cloud has 10–50× overdraw, so it costs 2.5–3.9× the
 frame time — the ratio rising with overdraw — and it could never apply to the
-Compute backend at all. It is therefore not shipped, and splats do not receive
-cast shadows on either backend.
+Compute backend at all. It is therefore not shipped. Both backends instead
+receive cast shadows the same way: a half-res private-world buffer of the
+lighting-proxy hull, sampled once per splat in the vertex/projection stage
+(see [relighting.md](relighting.md)).
 
 ## Fault Isolation
 

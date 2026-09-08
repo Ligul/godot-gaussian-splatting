@@ -5,6 +5,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 Versioning note: the historical `1.0` release is normalized here as `1.0.0`.
 
+## [Unreleased]
+
+- Added **proxy shadow receiving**: with `relight_receive_shadows` (default on), splats sample a half-res side buffer of the lighting-proxy hull lit by mirrored `Light3D` nodes and other scene casters, so walls and props can shadow the Gaussian scene. Needs `relight_enabled` and a baked `lighting` resource. Works on both rendering backends.
+- Added per-node `relight_self_shadows` (default on): while receiving, the proxy hull also casts in that private-world buffer so parts of one asset can shadow each other at proxy resolution.
+- The receive buffer uses its own `World3D` so the main-view `SHADOWS_ONLY` caster cannot coplanar-shadow the hull; empty buffer pixels keep the unshadowed light rig. The buffer resyncs the view camera on `frame_pre_draw` and parents under the viewing viewport to limit editor camera lag.
+- Extended the interactive demo with receive (`R`) and self-shadow (`T`) toggles, and headless tests for proxy UV projection, coverage gating, and receive-shader face orientation.
+
 ## [3.3.0] - 2026-07-30
 
 - Added **relighting**: Gaussian splats can now be lit by the scene's `Light3D` nodes. A splat stores radiance, not material — no normal, no albedo, no occlusion — so an editor bake derives the missing geometry from a *lighting proxy* (the same voxel field the collision module contours into a smooth mesh) and gives every splat an outward surface normal, an ambient-occlusion term and a confidence value. At runtime the colour is scaled by `unlit_level + gain × irradiance`, so enabling relighting darkens everything to a floor and lets only lit regions climb back up. Directional, omni and spot lights are supported with Godot's own range and cone falloff, up to eight at a time, and they may move freely. See [docs/relighting.md](relighting.md).

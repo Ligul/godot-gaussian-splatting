@@ -33,6 +33,8 @@ splats and on real geometry.
 | --- | --- |
 | `Space` | relighting on/off |
 | `S` | proxy shadow casting |
+| `R` | proxy shadow receiving |
+| `T` | proxy self-shadowing |
 | `D` | DC-only base colour |
 | `1` `2` `3` | directional / omni / spot |
 | `A` | auto-orbit the light |
@@ -92,6 +94,8 @@ All under the node's **Relighting** group.
 | --- | --- | --- |
 | `lighting` | `null` | The baked `GaussianLightingResource`. Without one, nothing below has any effect. |
 | `relight_cast_shadows` | `true` | Mounts the proxy mesh as a `SHADOWS_ONLY` `MeshInstance3D`, so the splat scene casts real shadows onto ordinary Godot geometry. Independent of `relight_enabled`. |
+| `relight_receive_shadows` | `true` | Draws the hull into a half-res private-world side buffer with mirrored lights and other casters, then splats sample it in screen space. Needs `relight_enabled`. |
+| `relight_self_shadows` | `true` | Per-node. While receiving, this node's hull also casts in the side buffer so parts of the asset shadow each other. |
 | `relight_enabled` | `false` | Light the splats from the scene's `Light3D` nodes. |
 | `relight_unlit_level` | `0.25` | Colour floor where no light reaches. `1.0` keeps the original brightness and only adds light on top. |
 | `relight_light_gain` | `1.0` | How strongly gathered light brightens the splats. |
@@ -138,17 +142,13 @@ These are inherent to relighting baked radiance. No setting works around them.
 - **Floaters and interior splats have no meaningful normal.** They are detected
   at bake time (confidence ≈ 0) and fall back to flat ambient rather than
   picking up a bogus terminator.
-- **Splats do not receive cast shadows.** They *cast* them, through the proxy,
-  but nothing occludes light reaching a splat: a wall between a lamp and the
-  splats behind it will not darken them. Letting Godot light the splats
-  natively was measured and would deliver this, but costs 2.5–3.9× the frame
-  time, rising with overdraw. See [Rendering Backends](rendering-backends.md).
+- **Splats receive cast shadows through the proxy hull, not as a splat cloud.** `relight_receive_shadows` (default on) draws the baked hull into a half-res side buffer with mirrored `Light3D` nodes and other shadow casters (the ground, the reference box, …), then each splat samples that buffer in screen space. The buffer uses a private `World3D` so the main-view `SHADOWS_ONLY` hull cannot coplanar-shadow the receiver; with `relight_self_shadows` the receive hull also casts, so self-shadow (bonsai on cloth) works at proxy resolution per node. Empty buffer pixels (alpha 0) keep the unshadowed light rig. Floaters and interiors still fall back when `confidence` is ~0. Splats do not run Godot's per-fragment `light()` path. The side buffer resyncs the view camera on `frame_pre_draw` and parents under the viewing viewport so the editor orbit does not sample a previous-frame shadow.
 
 ## Fault isolation
 
 - Deleting `addons/gdgs/lighting/` removes only the bake UI. Baked resources
   keep rendering.
-- Deleting `addons/gdgs/runtime/lighting/` degrades every node to unlit with
-  one warning.
+- Deleting `addons/gdgs/runtime/lighting/` removes the light rig, cast-shadow
+  proxy and receive buffer; every node degrades to unlit with one warning.
 - Deleting either rendering backend leaves the other working, relighting
   included.

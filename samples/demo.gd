@@ -270,6 +270,8 @@ func _assign_lighting(lighting: Resource) -> void:
 	_splats.set("lighting", lighting)
 	_splats.set("relight_enabled", true)
 	_splats.set("relight_cast_shadows", true)
+	_splats.set("relight_receive_shadows", true)
+	_splats.set("relight_self_shadows", true)
 
 
 # --- interaction -------------------------------------------------------------
@@ -329,6 +331,10 @@ func _handle_key(keycode: int) -> void:
 			_splats.set("relight_enabled", not bool(_splats.get("relight_enabled")))
 		KEY_S:
 			_splats.set("relight_cast_shadows", not bool(_splats.get("relight_cast_shadows")))
+		KEY_R:
+			_splats.set("relight_receive_shadows", not bool(_splats.get("relight_receive_shadows")))
+		KEY_T:
+			_splats.set("relight_self_shadows", not bool(_splats.get("relight_self_shadows")))
 		KEY_D:
 			_splats.set("relight_dc_only", not bool(_splats.get("relight_dc_only")))
 		KEY_A:
@@ -392,6 +398,8 @@ func _refresh_hud() -> void:
 		"",
 		"Relighting   %s      (Space)" % _on_off(bool(_splats.get("relight_enabled"))),
 		"Cast shadows %s      (S)" % _on_off(bool(_splats.get("relight_cast_shadows"))),
+		"Recv shadows %s      (R)" % _on_off(bool(_splats.get("relight_receive_shadows"))),
+		"Self shadows %s      (T)" % _on_off(bool(_splats.get("relight_self_shadows"))),
 		"DC-only      %s      (D)" % _on_off(bool(_splats.get("relight_dc_only"))),
 		"Light        %-11s (1/2/3)" % kind_names[_light_kind],
 		"Auto-orbit   %s      (A)" % _on_off(_auto_orbit_light),

@@ -74,6 +74,15 @@ uniform vec4 light_params[8];
 // Direction the light travels (spot cone axis).
 uniform vec3 light_spot_directions[8];
 
+// Screen-space proxy-shadow buffer. hint_default_black so an unbound sampler
+// (receive off, or the SubViewport not live yet) reads as "no extra light"
+// and the rig path stays in charge.
+uniform sampler2D proxy_shadow_tex : hint_default_black, filter_linear, repeat_disable;
+uniform bool relight_receive_shadows = false;
+// Forward+/Mobile SubViewport is linear HDR; Compatibility is already sRGB.
+// Convert to sRGB before multiplying SH colour, matching the light-rig path.
+uniform bool proxy_shadow_is_linear = true;
+
 const float SH_C0 = 0.28209479177387814;
 const float SH_C1 = 0.4886025119029199;
 const float SH_C2_0 = 1.0925484305920792;
@@ -110,6 +119,14 @@ vec3 srgb_to_linear(vec3 color) {
 	vec3 lower = color / 12.92;
 	vec3 higher = pow((color + 0.055) / 1.055, vec3(2.4));
 	vec3 cutoff = step(color, vec3(0.04045));
+	return mix(higher, lower, cutoff);
+}
+
+vec3 linear_to_srgb(vec3 color) {
+	vec3 clamped = max(color, vec3(0.0));
+	vec3 lower = clamped * 12.92;
+	vec3 higher = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+	vec3 cutoff = step(clamped, vec3(0.0031308));
 	return mix(higher, lower, cutoff);
 }
 
@@ -159,7 +176,7 @@ float omni_attenuation(float distance, float inv_range, float decay) {
 // Per-splat lighting multiplier. Evaluated once per splat in vertex() rather
 // than per fragment: a splat cloud has 10-50x overdraw, so per-fragment
 // lighting would run the whole loop that many times per pixel.
-vec3 relight_factor(int sidx, vec3 world_position, mat3 object_linear) {
+vec3 relight_factor(int sidx, vec3 world_position, mat3 object_linear, vec3 proxy_rgb, bool proxy_ok) {
 	vec4 packed = fetch_lighting(sidx);
 	vec3 local_normal = oct_decode(packed.rg * 2.0 - 1.0);
 	vec3 world_normal = object_linear * local_normal;
@@ -172,27 +189,36 @@ vec3 relight_factor(int sidx, vec3 world_position, mat3 object_linear) {
 	float confidence = packed.a;
 
 	vec3 direct = vec3(0.0);
-	for (int i = 0; i < light_count; i++) {
-		vec4 tint = light_colors[i];
-		vec4 setup = light_params[i];
-		int type = int(tint.a + 0.5);
-		vec3 to_light = light_vectors[i];
-		float attenuation = 1.0;
-		if (type != 0) {
-			vec3 relative = light_vectors[i] - world_position;
-			float distance = length(relative);
-			if (distance < 1e-6) {
-				continue;
-			}
-			to_light = relative / distance;
-			attenuation = omni_attenuation(distance, setup.r, setup.g);
-			if (type == 2) {
-				float cone_cosine = max(dot(-to_light, light_spot_directions[i]), setup.b);
-				float rim = (1.0 - cone_cosine) / max(1e-4, 1.0 - setup.b);
-				attenuation *= 1.0 - pow(clamp(rim, 0.0, 1.0), setup.a);
-			}
+	bool used_proxy = relight_receive_shadows && proxy_ok;
+	if (used_proxy) {
+		direct = proxy_rgb;
+		if (proxy_shadow_is_linear) {
+			direct = linear_to_srgb(direct);
 		}
-		direct += tint.rgb * attenuation * max(dot(world_normal, to_light), 0.0);
+	}
+	if (!used_proxy) {
+		for (int i = 0; i < light_count; i++) {
+			vec4 tint = light_colors[i];
+			vec4 setup = light_params[i];
+			int type = int(tint.a + 0.5);
+			vec3 to_light = light_vectors[i];
+			float attenuation = 1.0;
+			if (type != 0) {
+				vec3 relative = light_vectors[i] - world_position;
+				float distance = length(relative);
+				if (distance < 1e-6) {
+					continue;
+				}
+				to_light = relative / distance;
+				attenuation = omni_attenuation(distance, setup.r, setup.g);
+				if (type == 2) {
+					float cone_cosine = max(dot(-to_light, light_spot_directions[i]), setup.b);
+					float rim = (1.0 - cone_cosine) / max(1e-4, 1.0 - setup.b);
+					attenuation *= 1.0 - pow(clamp(rim, 0.0, 1.0), setup.a);
+				}
+			}
+			direct += tint.rgb * attenuation * max(dot(world_normal, to_light), 0.0);
+		}
 	}
 
 	vec3 irradiance = relight_ambient.rgb * ao + direct * confidence;
@@ -363,10 +389,29 @@ void vertex() {
 					if (relight_dc_only) {
 						base_color = max(vec3(0.0), vec3(0.5) + vec3(c[0], c[1], c[2]) * SH_C0);
 					}
+					vec3 proxy_rgb = vec3(0.0);
+					bool proxy_ok = false;
+					if (relight_receive_shadows) {
+						vec4 proxy_clip = PROJECTION_MATRIX * VIEW_MATRIX * world_pos;
+						if (proxy_clip.w > 0.0001) {
+							// Match proxy_shadow_math.project_world: only flip when
+							// the projection has not already encoded a Y flip.
+							vec2 proxy_uv = proxy_clip.xy / proxy_clip.w * 0.5 + 0.5;
+							if (PROJECTION_MATRIX[1][1] > 0.0) {
+								proxy_uv.y = 1.0 - proxy_uv.y;
+							}
+							if (proxy_uv.x >= 0.0 && proxy_uv.x <= 1.0 && proxy_uv.y >= 0.0 && proxy_uv.y <= 1.0) {
+								vec4 sampled = textureLod(proxy_shadow_tex, proxy_uv, 0.0);
+								proxy_rgb = sampled.rgb;
+								// 0.1 matches proxy_shadow_math.COVERAGE_MIN
+								proxy_ok = sampled.a > 0.1;
+							}
+						}
+					}
 					// Applied here, in the sRGB space the SH colours live in and
 					// BEFORE fragment()'s srgb_to_linear, so both backends modulate in
 					// the same space and stay comparable on the A/B harness.
-					base_color *= relight_factor(sidx, world_pos.xyz, object_linear);
+					base_color *= relight_factor(sidx, world_pos.xyz, object_linear, proxy_rgb, proxy_ok);
 				}
 				v_color = vec4(base_color, eff_opacity);
 				} // sub-pixel discard guard

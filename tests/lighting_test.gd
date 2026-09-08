@@ -14,6 +14,9 @@ const SplatTransfer := preload("res://addons/gdgs/lighting/bake/splat_transfer.g
 const ProxyBuilder := preload("res://addons/gdgs/lighting/bake/proxy_builder.gd")
 const LightRig := preload("res://addons/gdgs/runtime/lighting/gaussian_light_rig.gd")
 const RASTER_SHADER_PATH := "res://addons/gdgs/runtime/render/raster/materials/gaussian_raster.gdshader"
+const PROXY_SHADOW_MATH_PATH := "res://addons/gdgs/runtime/lighting/proxy_shadow_math.gd"
+const PROXY_SHADOW_CASTER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shadow_caster.gd"
+const PROXY_SHADOW_BUFFER_PATH := "res://addons/gdgs/runtime/lighting/proxy_shadow_buffer.gd"
 
 # A 32³ grid at 0.1 m voxels whose lower half in Y is solid, so the surface is
 # the plane y = 16 and the outward normal is +Y everywhere on it.
@@ -36,6 +39,15 @@ func _initialize() -> void:
 	_test_vertex_normals_point_outward()
 	_test_resource_validation()
 	_test_raster_shader_declares_relight_uniforms()
+	_test_proxy_receive_layer_bit()
+	_test_proxy_internal_names_are_skipped_as_casters()
+	_test_proxy_scripts_load()
+	_test_proxy_project_world_centre_is_uv_origin()
+	_test_proxy_project_rejects_behind_camera()
+	_test_proxy_combine_direct_uses_sample_when_confident()
+	_test_proxy_combine_direct_falls_back_to_rig()
+	_test_proxy_combine_ignores_empty_coverage()
+	_test_proxy_shaders_require_coverage()
 
 
 # The light rig reads Node3D.get_global_transform(), which only works once a
@@ -402,9 +414,179 @@ func _test_raster_shader_declares_relight_uniforms() -> void:
 		"relight_light_gain", "relight_ambient", "relight_dc_only",
 		"light_count", "light_vectors", "light_colors", "light_params",
 		"light_spot_directions",
+		"proxy_shadow_tex", "relight_receive_shadows", "proxy_shadow_is_linear",
 	]:
 		if not names.has(required):
 			_fail("the raster shader does not declare uniform '%s'" % required)
+
+
+# --- proxy screen-space receive ---------------------------------------------
+
+
+func _load_proxy_math() -> GDScript:
+	if not ResourceLoader.exists(PROXY_SHADOW_MATH_PATH, "Script"):
+		_fail("proxy_shadow_math.gd is missing")
+		return null
+	var script: Variant = load(PROXY_SHADOW_MATH_PATH)
+	if script == null or not (script is GDScript):
+		_fail("proxy_shadow_math.gd failed to load")
+		return null
+	return script as GDScript
+
+
+func _test_proxy_receive_layer_bit() -> void:
+	var math := _load_proxy_math()
+	if math == null:
+		return
+	if int(math.RECEIVE_LAYER) != 20:
+		_fail("receive layer is %s, expected 20" % math.RECEIVE_LAYER)
+	if int(math.receive_layer_mask()) != (1 << 19):
+		_fail("receive layer mask is %d, expected bit 19" % int(math.receive_layer_mask()))
+
+
+func _test_proxy_internal_names_are_skipped_as_casters() -> void:
+	# The receive buffer mirrors scene geometry into a private world. The
+	# SHADOWS_ONLY proxy must not be copied there or it coplanar-shadows the hull.
+	var math := _load_proxy_math()
+	if math == null:
+		return
+	if not bool(math.is_internal_proxy_name("_GdgsLightingProxy")):
+		_fail("SHADOWS_ONLY proxy name must be treated as internal")
+	if not bool(math.is_internal_proxy_name("_GdgsLightingProxyReceive")):
+		_fail("legacy receive hull name must be treated as internal")
+	if bool(math.is_internal_proxy_name("ReferenceBox")):
+		_fail("ordinary scene geometry must be eligible as a mirrored caster")
+
+
+func _test_proxy_scripts_load() -> void:
+	for path: String in [PROXY_SHADOW_CASTER_PATH, PROXY_SHADOW_BUFFER_PATH]:
+		if not ResourceLoader.exists(path, "Script"):
+			_fail("%s is missing" % path)
+			continue
+		var script: Variant = load(path)
+		if script == null or not (script is GDScript):
+			_fail("%s failed to load" % path)
+	var receive_path := "res://addons/gdgs/runtime/lighting/materials/proxy_receive.gdshader"
+	if not FileAccess.file_exists(receive_path):
+		_fail("%s is missing" % receive_path)
+		return
+	var receive_src := FileAccess.get_file_as_string(receive_path)
+	# Inside-out side-buffer hull: must draw the exterior face with outward N.
+	if receive_src.find("cull_front") < 0:
+		_fail("proxy_receive.gdshader must use cull_front")
+	if receive_src.find("NORMAL = -NORMAL") < 0:
+		_fail("proxy_receive.gdshader must flip NORMAL for the culled face")
+
+
+func _test_proxy_project_world_centre_is_uv_origin() -> void:
+	var math := _load_proxy_math()
+	if math == null:
+		return
+	# Camera at origin looking down -Z; a point on the view axis must land at
+	# the centre of the proxy buffer. Godot's Vulkan/Forward+ projection flips
+	# Y via a negative y.y — match that so "above" maps to the top of the texture.
+	var view := Projection(Transform3D.IDENTITY)
+	var proj := Projection.create_perspective(90.0, 1.0, 0.1, 100.0)
+	proj.y.y = -proj.y.y
+	var result: Dictionary = math.project_world(Vector3(0.0, 0.0, -1.0), view, proj)
+	if not bool(result.get("ok", false)):
+		_fail("on-axis point was rejected by project_world")
+		return
+	var uv: Vector2 = result["uv"]
+	if absf(uv.x - 0.5) > 0.02 or absf(uv.y - 0.5) > 0.02:
+		_fail("on-axis point projected to %s, expected ~(0.5, 0.5)" % uv)
+	# A point to the camera's right must land on the right half of the buffer.
+	var right: Dictionary = math.project_world(Vector3(0.5, 0.0, -1.0), view, proj)
+	if not bool(right.get("ok", false)) or float((right["uv"] as Vector2).x) <= 0.5:
+		_fail("right-of-axis point did not land at uv.x > 0.5")
+	# Above the optical axis must land in the upper half of the ViewportTexture
+	# (origin top-left).
+	var above: Dictionary = math.project_world(Vector3(0.0, 0.5, -1.0), view, proj)
+	if not bool(above.get("ok", false)) or float((above["uv"] as Vector2).y) >= 0.5:
+		_fail("above-axis point did not land at uv.y < 0.5 (got %s)" % above.get("uv"))
+	# gl_compatibility-style projection (positive y.y) must flip and still land above.
+	var gl_proj := Projection.create_perspective(90.0, 1.0, 0.1, 100.0)
+	var above_gl: Dictionary = math.project_world(Vector3(0.0, 0.5, -1.0), view, gl_proj)
+	if not bool(above_gl.get("ok", false)) or float((above_gl["uv"] as Vector2).y) >= 0.5:
+		_fail("gl-style above-axis point did not land at uv.y < 0.5 (got %s)" % above_gl.get("uv"))
+
+
+func _test_proxy_project_rejects_behind_camera() -> void:
+	var math := _load_proxy_math()
+	if math == null:
+		return
+	var view := Projection(Transform3D.IDENTITY)
+	var proj := Projection.create_perspective(90.0, 1.0, 0.1, 100.0)
+	proj.y.y = -proj.y.y
+	var result: Dictionary = math.project_world(Vector3(0.0, 0.0, 1.0), view, proj)
+	if bool(result.get("ok", false)):
+		_fail("point behind the camera was accepted by project_world")
+
+
+func _test_proxy_combine_direct_uses_sample_when_confident() -> void:
+	var math := _load_proxy_math()
+	if math == null:
+		return
+	var combined: Vector3 = math.combine_direct(
+		Vector3(1.0, 1.0, 1.0), Vector3(0.2, 0.0, 0.0), 1.0, true, true
+	)
+	if combined != Vector3(0.2, 0.0, 0.0):
+		_fail("confident in-buffer sample should replace the rig, got %s" % combined)
+	var faded: Vector3 = math.combine_direct(
+		Vector3(1.0, 1.0, 1.0), Vector3(0.2, 0.0, 0.0), 0.0, true, true
+	)
+	if faded != Vector3.ZERO:
+		_fail("zero-confidence sample should drop directional light, got %s" % faded)
+
+
+func _test_proxy_combine_direct_falls_back_to_rig() -> void:
+	var math := _load_proxy_math()
+	if math == null:
+		return
+	var missed: Vector3 = math.combine_direct(
+		Vector3(0.8, 0.1, 0.0), Vector3(0.0, 0.0, 0.0), 1.0, false, true
+	)
+	if missed != Vector3(0.8, 0.1, 0.0):
+		_fail("out-of-buffer splat should keep the rig, got %s" % missed)
+	var disabled: Vector3 = math.combine_direct(
+		Vector3(0.8, 0.1, 0.0), Vector3(0.2, 0.0, 0.0), 1.0, true, false
+	)
+	if disabled != Vector3(0.8, 0.1, 0.0):
+		_fail("receive-off should ignore the proxy sample, got %s" % disabled)
+
+
+func _test_proxy_combine_ignores_empty_coverage() -> void:
+	# Background pixels of the side buffer are clear (alpha 0). Treating them
+	# as a valid sample replaces relight with black and uniformly darkens the
+	# cloud. Coverage must fall back to the rig.
+	var math := _load_proxy_math()
+	if math == null:
+		return
+	var uncovered: Vector3 = math.combine_direct(
+		Vector3(0.8, 0.1, 0.0), Vector3.ZERO, 1.0, true, true, 0.0
+	)
+	if uncovered != Vector3(0.8, 0.1, 0.0):
+		_fail("zero-coverage sample should keep the rig, got %s" % uncovered)
+	var covered: Vector3 = math.combine_direct(
+		Vector3(0.8, 0.1, 0.0), Vector3(0.2, 0.0, 0.0), 1.0, true, true, 1.0
+	)
+	if covered != Vector3(0.2, 0.0, 0.0):
+		_fail("full-coverage sample should replace the rig, got %s" % covered)
+
+
+func _test_proxy_shaders_require_coverage() -> void:
+	# Both backends must ignore empty buffer pixels. UV-in-frustum alone used
+	# to replace the rig with the clear colour (black).
+	for path: String in [
+		RASTER_SHADER_PATH,
+		"res://addons/gdgs/runtime/render/compute/shaders/gsplat_projection.glsl",
+	]:
+		if not FileAccess.file_exists(path):
+			_fail("%s is missing" % path)
+			continue
+		var source := FileAccess.get_file_as_string(path)
+		if source.find("sampled.a > 0.1") < 0:
+			_fail("%s does not gate the proxy sample on coverage" % path)
 
 
 func _find_type(rig: RefCounted, type: int) -> int:

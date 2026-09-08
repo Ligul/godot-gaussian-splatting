@@ -45,6 +45,10 @@ class RenderState:
 	var shaders: Dictionary = {}
 	var pipelines: Dictionary = {}
 	var descriptors: Dictionary = {}
+	var projection_uniform_set: RID = RID()
+	var proxy_shadow_sampler: RID = RID()
+	var proxy_shadow_fallback: RID = RID()
+	var proxy_shadow_set: RID = RID()
 
 var _render_states: Dictionary = {}
 var _render_state_lru: Array = []
@@ -152,6 +156,15 @@ func rebuild_gpu_state(state, point_count: int, unique_data_size: int, instance_
 		state.descriptors["splat_lighting"],
 		state.descriptors["instance_relight"]
 	], state.shaders["projection"], 0)
+	state.projection_uniform_set = projection_set
+
+	state.proxy_shadow_sampler = state.context.create_sampler()
+	state.proxy_shadow_fallback = state.context.create_texture(
+		Vector2i.ONE, RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+	).rid
+	state.proxy_shadow_set = state.context.create_sampler_texture_set(
+		state.proxy_shadow_sampler, state.proxy_shadow_fallback, state.shaders["projection"], 1
+	)
 
 	var radix_upsweep_set: RID = state.context.create_descriptor_set([
 		state.descriptors["histogram"],
@@ -183,7 +196,11 @@ func rebuild_gpu_state(state, point_count: int, unique_data_size: int, instance_
 		state.descriptors["depth_texture"]
 	], state.shaders["render"], 0)
 
-	state.pipelines["gsplat_projection"] = state.context.create_pipeline([ceili(point_count / 256.0), 1, 1], [projection_set], state.shaders["projection"])
+	state.pipelines["gsplat_projection"] = state.context.create_pipeline(
+		[ceili(point_count / 256.0), 1, 1],
+		[projection_set, state.proxy_shadow_set],
+		state.shaders["projection"]
+	)
 	state.pipelines["radix_sort_upsweep"] = state.context.create_pipeline([], [radix_upsweep_set], state.shaders["radix_upsweep"])
 	state.pipelines["radix_sort_spine"] = state.context.create_pipeline([RADIX, 1, 1], [radix_spine_set], state.shaders["radix_spine"])
 	state.pipelines["radix_sort_downsweep"] = state.context.create_pipeline([], [radix_downsweep_set], state.shaders["radix_downsweep"])
